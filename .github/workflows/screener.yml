@@ -12,11 +12,21 @@ on:
           - kr
           - us
           - all
+  push:
+    branches: [main]
+    paths: ['screener_full.py']
   schedule:
-    # 16:40 KST = 07:40 UTC, weekdays
-    - cron: '40 7 * * 1-5'
-    # 22:40 UTC, weekdays
+    # KR close, delayed publication and pre-report retries (KST)
+    - cron: '41 6 * * 1-5'
+    - cron: '23 8 * * 1-5'
+    - cron: '13 12 * * 1-5'
+    - cron: '13 21 * * 0-4'
+    # US (unchanged)
     - cron: '40 22 * * 1-5'
+
+concurrency:
+  group: screener-data-writer
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -45,34 +55,16 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "region=${{ inputs.region }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "40 7 * * 1-5" ]; then
+          elif [ "${{ github.event.schedule }}" != "40 22 * * 1-5" ]; then
             echo "region=kr" >> "$GITHUB_OUTPUT"
           else
             echo "region=us" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Restore KRX history cache
-        if: steps.sel.outputs.region == 'kr' || steps.sel.outputs.region == 'all'
-        uses: actions/cache/restore@v4
-        with:
-          path: cache/kr_ohlcv.csv.gz
-          key: krx-history-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: |
-            krx-history-${{ runner.os }}-
-
       - name: Build market data
         env:
           KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
         run: python screener_full.py --region "${{ steps.sel.outputs.region }}"
-
-      # Runs even when Build market data fails, so successfully downloaded
-      # KRX history survives the failed workflow.
-      - name: Save KRX history cache
-        if: always() && (steps.sel.outputs.region == 'kr' || steps.sel.outputs.region == 'all')
-        uses: actions/cache/save@v4
-        with:
-          path: cache/kr_ohlcv.csv.gz
-          key: krx-history-${{ runner.os }}-${{ github.run_id }}
 
       - name: Validate outputs
         if: success()
@@ -109,5 +101,7 @@ jobs:
             echo "No changes"
           else
             git commit -m "data: refresh screener"
+            git pull --rebase origin "${{ github.ref_name }}"
             git push
           fi
+
