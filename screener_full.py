@@ -105,7 +105,8 @@ def krx_get_day(day):
  frames=[]; bas=pd.Timestamp(day).strftime('%Y%m%d')
  for market,api_id in KRX_ENDPOINTS.items():
   r=requests.get(f'{KRX_BASE}/{api_id}',headers={'AUTH_KEY':key},params={'basDd':bas},timeout=30)
-  if r.status_code!=200: raise RuntimeError(f'KRX {market} {bas}: HTTP {r.status_code}: {r.text[:300]}')
+  r.raise_for_status()
+  if 'OutBlock_1' not in r.json(): raise RuntimeError('invalid KRX response')
   js=r.json(); rows=js.get('OutBlock_1') or []
   if not isinstance(rows,list): raise RuntimeError(f'KRX {market} {bas}: unexpected response')
   if rows:
@@ -140,46 +141,142 @@ def _save_krx_cache(cache, new_frames=None):
  tmp.replace(KRX_CACHE)
  return out
 
+KST=timezone(timedelta(hours=9))
+FDR_LIST='https://raw.githubusercontent.com/FinanceData/fdr_krx_data_cache/refs/heads/master/data/listing/krx/'
+KR_META={}
+
+def retry(fn,label,attempts=3):
+ for n in range(attempts):
+  try: return fn()
+  except Exception as exc:
+   print(f'{label} attempt {n+1}: {type(exc).__name__}',flush=True)
+   if n+1>=attempts: raise
+   time.sleep(2**(n+1))
+
+def public(url):
+ r=requests.get(url,timeout=(8,25))
+ r.raise_for_status()
+ return r
+
+def sessions(end):
+ rows=public('https://m.stock.naver.com/api/index/KOSDAQ/price?pageSize=30&page=1').json()
+ rates={pd.Timestamp(x['localTradedAt'][:10]):float(x['fluctuationsRatio']) for x in rows if x.get('closePrice')}
+ rates={d:r for d,r in rates.items() if d<=end and math.isfinite(r)}
+ if len(rates)<5 or (end-max(rates)).days>7: raise ValueError('stale KOSDAQ calendar')
+ return rates
+
+def checked(z,day):
+ if z.empty or not z.Date.eq(day).all() or z.Code.duplicated().any(): raise ValueError('wrong or missing day')
+ counts=z.Market.value_counts()
+ if counts.get('KOSPI',0)<850 or counts.get('KOSDAQ',0)<1650: raise ValueError('partial market')
+ active=z.loc[z.Volume>0]
+ if len(active)<2300 or not ((active.High>=active.Close)&(active.Low<=active.Close)&(active.Low>0)&(active.MarketCap>0)).all(): raise ValueError('invalid OHLCV')
+ return z
+
+def archive(day):
+ import io
+ z=pd.read_csv(io.BytesIO(public(FDR_LIST+str(day.date())+'.csv').content),dtype={'Code':str})
+ z['Market']=z.Market.replace({'KOSDAQ GLOBAL':'KOSDAQ'})
+ z=z.loc[z.Market.isin(KRX_ENDPOINTS)].copy()
+ z['Date']=day
+ return z.rename(columns={'Marcap':'MarketCap'})[['Date','Code','Name','Market','Open','High','Low','Close','Volume','Amount','MarketCap']]
+
+def closing_batch(codes,day):
+ r=public('https://polling.finance.naver.com/api/realtime?query=SERVICE_ITEM:'+','.join(codes))
+ data=json.loads(r.content.decode('cp949'))['result']
+ at=datetime.fromtimestamp(data['time']/1000,KST)
+ if at.date()!=day.date() or (at.hour,at.minute)<(15,35): raise ValueError('not after close')
+ batch={x['cd']:x for x in data['areas'][0]['datas']}
+ if set(batch)!=set(codes): raise ValueError('partial quote batch')
+ return batch
+
+def backup(day,today,rates):
+ z=retry(lambda:archive(day),'KRX listing')
+ # The dated listing can be intraday. Replace every price field for today's market.
+ if day==today:
+  codes=z.Code.tolist(); quotes={}
+  for i in range(0,len(codes),75):
+   quotes.update(retry(lambda:closing_batch(codes[i:i+75],day),'KRX close'))
+   time.sleep(.25)
+  for col,key in zip(['Open','High','Low','Close','Volume','Amount'],['ov','hv','lv','nv','aq','aa']):
+   z[col]=[quotes[c][key] for c in codes]
+  z['MarketCap']=[quotes[c]['countOfListedStock']*quotes[c]['nv'] for c in codes]
+  return checked(z,day),'NAVER_KRX_CLOSE'
+ # Confirm historical files against the next session's reference closes.
+ import io
+ later=sorted(d for d in rates if d>day)
+ if not later: raise RuntimeError('no next session to confirm historical close')
+ nxt=pd.read_csv(io.BytesIO(public(FDR_LIST+str(later[0].date())+'.csv').content),dtype={'Code':str})
+ ref=nxt.set_index('Code')
+ common=z.set_index('Code').Close.to_frame('prior').join((ref.Close-ref.Changes).rename('reference')).dropna()
+ if len(common)<2400 or (common.prior==common.reference).mean()<.985: raise RuntimeError('unconfirmed historical close')
+ return checked(z,day),'FDR_KRX'
+
 def update_krx_cache(bootstrap_days=430, checkpoint_every=10):
- KRX_CACHE.parent.mkdir(parents=True,exist_ok=True)
- if KRX_CACHE.exists():
-  cache=pd.read_csv(KRX_CACHE,compression='gzip',dtype={'Code':str},parse_dates=['Date'])
-  cache=_save_krx_cache(cache)
-  start=cache.Date.max().normalize()+pd.Timedelta(days=1) if len(cache) else pd.Timestamp.today().normalize()-pd.Timedelta(days=bootstrap_days)
- else:
-  cache=pd.DataFrame(); start=pd.Timestamp.today().normalize()-pd.Timedelta(days=bootstrap_days)
- end=pd.Timestamp.today().normalize(); days=pd.date_range(start,end,freq='B')
- print(f'KRX cache {len(cache):,} rows; checking {len(days)} weekdays')
- pending=[]; success_days=0
- try:
-  for i,day in enumerate(days,1):
-   try:
-    z=normalize_krx(krx_get_day(day))
-    if len(z):
-     pending.append(z); success_days+=1
-     print(f'KRX {day.date()} {len(z):,} rows ({i}/{len(days)})')
-     if success_days % checkpoint_every == 0:
-      cache=_save_krx_cache(cache,pending); pending=[]
-      print(f'KRX checkpoint saved: {len(cache):,} rows through {cache.Date.max().date()}')
-   except Exception as e:
-    msg=str(e)
-    if any(x in msg for x in ('HTTP 401','HTTP 403','Unauthorized','KRX_API_KEY')): raise
-    print('KRX warning:',msg)
- finally:
-  # Preserve every successful API response even if a later calculation/run fails.
-  if pending:
-   cache=_save_krx_cache(cache,pending)
-   print(f'KRX final checkpoint saved: {len(cache):,} rows through {cache.Date.max().date()}')
- if cache.empty: raise RuntimeError('KRX cache is empty; check API approvals/key')
+ now=datetime.now(KST)
+ today=pd.Timestamp(now.date())
+ end=today if (now.hour,now.minute)>=(15,35) else today-pd.Timedelta(days=1)
+ cache=pd.read_csv(KRX_CACHE,dtype={'Code':str},parse_dates=['Date']) if KRX_CACHE.exists() else pd.DataFrame()
+ existing=set(cache.Date) if len(cache) else set()
+ if existing and max(existing)>end: raise RuntimeError('future KRX date')
+ try: rates=retry(lambda:sessions(end),'KOSDAQ index')
+ except Exception:
+  rates={}
+  print('::warning::Index unavailable. Requiring KRX weekday data.')
+ previous=load_json(OUT/'universe_kr.json') or {}
+ provisional={pd.Timestamp(d):v for d,v in previous.get('provisional',{}).items()}
+ start=max(existing)+pd.Timedelta(days=1) if existing else end-pd.Timedelta(days=bootstrap_days)
+ days=set(pd.date_range(start,end,freq='B'))|set(provisional)
+ if rates:
+  days={d for d in days if d<min(rates) or d in rates}|(set(rates)-existing)
+  if max(rates)<end and end.weekday()<5:
+   # Weekday holiday or delayed benchmark. Check KRX independently.
+   days.add(end)
+ pending=[]; replaced=set()
+ for day in sorted(days):
+  def official():
+   z=normalize_krx(krx_get_day(day))
+   if z.empty and rates and day not in rates and day not in existing: return z
+   return checked(z,day)
+  try:
+   z=retry(official,'KRX '+str(day.date()),2 if day in provisional else 3)
+   if z.empty:
+    if day==end and end.weekday()<5:
+     print('::warning::No trading session confirmed for',day.date())
+    continue
+   src='KRX'; provisional.pop(day,None)
+  except Exception:
+   if day in existing and day in provisional:
+    print('::warning::Retaining provisional day',day.date()); continue
+   z,src=backup(day,today,rates)
+   provisional[day]=src
+   print('::warning::KRX unavailable, using',src,day.date())
+  pending.append(z); replaced.add(day)
+  print(day.date(),src,len(z),flush=True)
+ if pending:
+  if len(cache): cache=cache.loc[~cache.Date.isin(replaced)]
+  cache=pd.concat([cache,*pending],ignore_index=True)
+ if cache.empty: raise RuntimeError('no prices')
+ latest=cache.Date.max()
+ if rates and (set(rates)-set(cache.Date)): raise RuntimeError('missing recent trading session')
+ if previous.get('date','')>str(latest.date()): raise RuntimeError('refusing date regression')
+ if (end-latest).days>7: raise RuntimeError('stale close')
+ checked(cache.loc[cache.Date==latest],latest)
+ if pending: cache=_save_krx_cache(cache)
+ KR_META.clear()
+ KR_META.update(kosdaq_pct=rates.get(latest,previous.get('kosdaq_pct') if previous.get('date')==str(latest.date()) else None),source=provisional.get(latest,'KRX'),
+                provisional={str(k.date()):v for k,v in provisional.items()})
  return cache
 
 def build_kr():
- cache=update_krx_cache(); sector_map=load_json(OUT/'sector_map_kr.json'); consensus=load_json(OUT/'consensus_kr.json')
+ cache=update_krx_cache()
+ sector_map=load_json(OUT/'sector_map_kr.json'); consensus=load_json(OUT/'consensus_kr.json')
  latest=cache.Date.max(); cur=cache.loc[cache.Date==latest].copy()
  bad=cur.Name.astype(str).str.contains(r'스팩|리츠|REIT',case=False,regex=True)|cur.Name.astype(str).str.endswith(('우','우B','우C'))
  cur=cur.loc[~bad]; rows=[]; series={}; dates=[]
+ histories=cache.groupby('Code',sort=False)
  for _,rec in cur.iterrows():
-  sym=str(rec.Code).zfill(6); hist=cache.loc[cache.Code.astype(str).str.zfill(6)==sym].sort_values('Date').tail(320)
+  sym=str(rec.Code).zfill(6); hist=histories.get_group(sym).sort_values('Date').tail(320)
   if len(hist)<25: continue
   d=hist.set_index('Date')[['Open','High','Low','Close','Volume']].copy()
   d=d.apply(pd.to_numeric,errors='coerce').dropna(subset=['Open','High','Low','Close','Volume'])
@@ -206,9 +303,11 @@ def build_kr():
    for r in rows:
     mm=_finite(med.get(r['sector'])); vv=_finite(r.get(fld)); r[outkey]=vv/mm if vv is not None and mm else None
  date=max(dates).strftime('%Y-%m-%d') if dates else latest.strftime('%Y-%m-%d')
- payload={'region':'kr','date':date,'run_at':datetime.now(timezone.utc).isoformat(),'schema':SCHEMA,'rows':rows}
+ payload={**KR_META,'recent_file':'recent_kr.csv.gz','region':'kr','date':date,'run_at':datetime.now(timezone.utc).isoformat(),'schema':SCHEMA,'rows':rows}
  (OUT/'universe_kr.json').write_text(json.dumps(payload,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
  (OUT/'series_kr.json').write_text(json.dumps({'region':'kr','date':date,'dates':series_calendar(cache.set_index('Date')),'series':series},ensure_ascii=False,separators=(',',':')),encoding='utf-8')
+ recent=cache.loc[cache.Date.isin(sorted(cache.Date.unique())[-30:])]
+ recent.to_csv(OUT/'recent_kr.csv.gz',index=False,compression={'method':'gzip','mtime':0})
  print('wrote kr',len(rows),'date',date)
 
 def yahoo_quotes(symbols):
@@ -334,3 +433,4 @@ if __name__=='__main__':
  if not a.self_test:
   if a.region in ('kr','all'): build_kr()
   if a.region in ('us','all'): build_us()
+
