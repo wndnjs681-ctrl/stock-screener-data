@@ -96,6 +96,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add output/*.json
+          if [ -f output/recent_kr.csv.gz ]; then git add -f output/recent_kr.csv.gz; fi
           if [ -f cache/kr_ohlcv.csv.gz ]; then git add -f cache/kr_ohlcv.csv.gz; fi
           if git diff --cached --quiet; then
             echo "No changes"
