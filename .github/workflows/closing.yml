@@ -1,0 +1,37 @@
+name: KRX regular close
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['close_kr.py']
+  schedule:
+    # Pre-start to absorb queue delay, then retry. Time is UTC.
+    - cron: '16,31,44 6 * * 1-5'
+permissions:
+  contents: write
+concurrency:
+  group: krx-close
+  cancel-in-progress: false
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /output/
+            /close_kr.py
+          sparse-checkout-cone-mode: false
+      - run: python3 -m pip install requests
+      - run: python3 -u close_kr.py
+      - name: Publish verified close
+        run: |
+          if [ ! -f output/close_kr.json ]; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add output/close_kr.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "data: KRX regular close"
+          git pull --rebase origin main
+          git push origin HEAD:main
