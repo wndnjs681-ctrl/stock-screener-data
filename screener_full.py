@@ -185,12 +185,20 @@ def closing_batch(codes,day):
  r=public('https://polling.finance.naver.com/api/realtime?query=SERVICE_ITEM:'+','.join(codes))
  data=json.loads(r.content.decode('cp949'))['result']
  at=datetime.fromtimestamp(data['time']/1000,KST)
- if at.date()!=day.date() or (at.hour,at.minute)<(15,35): raise ValueError('not after close')
+ if at.date()!=day.date() or not (15,31)<=(at.hour,at.minute)<(15,40): raise ValueError('outside regular close capture window')
  batch={x['cd']:x for x in data['areas'][0]['datas']}
  if set(batch)!=set(codes): raise ValueError('partial quote batch')
  return batch
 
 def backup(day,today,rates):
+ snapshot=load_json(OUT/'close_kr.json')
+ if snapshot.get('date')==str(day.date()):
+  hist=pd.read_csv(OUT/'recent_kr.csv.gz',dtype={'Code':str})
+  old=hist.loc[hist.Date==snapshot['previous']].set_index('Code')
+  records=[]
+  for code,(o,h,l,c,v,amount,shares,ref) in snapshot['rows'].items():
+   if code in old.index:records.append([day,code,old.at[code,'Name'],old.at[code,'Market'],o,h,l,c,v,amount,c*shares])
+  return checked(pd.DataFrame(records,columns=['Date','Code','Name','Market','Open','High','Low','Close','Volume','Amount','MarketCap']),day),'NAVER_KRX_CLOSE'
  z=retry(lambda:archive(day),'KRX listing')
  # The dated listing can be intraday. Replace every price field for today's market.
  if day==today:
@@ -433,4 +441,5 @@ if __name__=='__main__':
  if not a.self_test:
   if a.region in ('kr','all'): build_kr()
   if a.region in ('us','all'): build_us()
+
 
