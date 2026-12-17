@@ -44,7 +44,7 @@ def main():
  with gzip.open('output/recent_kr.csv.gz','rt') as f:
   old={r['Code']:r for r in csv.DictReader(f) if r['Date']==prev}
  if len(old)<2500:raise ValueError('missing prior session')
- codes=sorted(old);refs={};rows={};later=[];closes={}
+ codes=sorted(old);refs={};rows={};later=[]
  with ThreadPoolExecutor(4) as ex:
   for stamp,items in ex.map(batch,[codes[i:i+75] for i in range(0,len(codes),75)]):
    for x in items:
@@ -54,7 +54,6 @@ def main():
     if stamp<'1540':
      rows[c]=[x[k] for k in ('ov','hv','lv','nv','aq','aa')]+refs[c]
     else:
-     closes[c]=x.get('pcv')
      later.append(c)
  def load(c):
   time.sleep(.2)
@@ -62,10 +61,11 @@ def main():
    j=get('https://api.stock.naver.com/chart/domestic/item/'+c+'?periodType=week')
    if not isinstance(j,dict) or not isinstance(j.get('priceInfos'),dict) or j.get('stockExchangeType')!='KRX' or j.get('code')!=c or str(j.get('localDateTimeNow',''))[:12]<day+'1530':return c,None
    a=j['priceInfos']
+   a={day:sorted(a.get(day,[]),key=lambda b:b['localDateTime'])}
    bar=chart(a.get(day,[]),day)
-   if bar and (not closes[c] or closes[c]==bar[3]):return c,bar+[None]+refs[c]
+   if bar:return c,bar+[None]+refs[c]
    candles=[r for r in a.get(day,[]) if '090000'<=r['localDateTime'][8:]<'153000']
-   if not bar and candles and (not closes[c] or closes[c]==candles[-1]['currentPrice']):
+   if candles:
     r=candles[-1]
     return c,[int(candles[0]['openPrice']),int(max(t['highPrice'] for t in candles)),int(min(t['lowPrice'] for t in candles)),int(r['currentPrice']),int(r['accumulatedTradingVolume']),None]+refs[c]
   except (AttributeError,IndexError,TypeError,requests.RequestException,KeyError,ValueError):pass
@@ -76,6 +76,7 @@ def main():
    for c,r in pool.map(load,later):
     if r:rows[c]=r
  rows={c:x for c,x in rows.items() if 0<x[2]<=min(x[0],x[3])<=max(x[0],x[3])<=x[1] and x[4]>0}
+ print("regular coverage",len(rows),len(refs),flush=True)
  if len(rows)<2400 or len(rows)<len(refs)*.98:raise RuntimeError('insufficient coverage')
  out=dict(date=date,previous=prev,kosdaq_pct=float(ix[0]['fluctuationsRatio']),rows=rows,total=len(old),run_at=now().isoformat())
  target.write_text(json.dumps(out,separators=(',',':')))
