@@ -60,7 +60,7 @@ def main():
   time.sleep(.2)
   try:
    j=get('https://api.stock.naver.com/chart/domestic/item/'+c+'?periodType=week')
-   if j.get('stockExchangeType')!='KRX' or j.get('code')!=c or str(j.get('localDateTimeNow',''))[:12]<day+'1530':return c,None
+   if not isinstance(j,dict) or not isinstance(j.get('priceInfos'),dict) or j.get('stockExchangeType')!='KRX' or j.get('code')!=c or str(j.get('localDateTimeNow',''))[:12]<day+'1530':return c,None
    a=j['priceInfos']
    bar=chart(a.get(day,[]),day)
    if bar and (not closes[c] or closes[c]==bar[3]):return c,bar+[None]+refs[c]
@@ -68,7 +68,7 @@ def main():
    if not bar and candles and (not closes[c] or closes[c]==candles[-1]['currentPrice']):
     r=candles[-1]
     return c,[int(candles[0]['openPrice']),int(max(t['highPrice'] for t in candles)),int(min(t['lowPrice'] for t in candles)),int(r['currentPrice']),int(r['accumulatedTradingVolume']),None]+refs[c]
-  except (requests.RequestException,KeyError,ValueError):pass
+  except (AttributeError,IndexError,TypeError,requests.RequestException,KeyError,ValueError):pass
   return c,None
  if later:
   print("rebuilding regular OHLCV from KRX bars",len(later),flush=True)
