@@ -44,7 +44,7 @@ def main():
  with gzip.open('output/recent_kr.csv.gz','rt') as f:
   old={r['Code']:r for r in csv.DictReader(f) if r['Date']==prev}
  if len(old)<2500:raise ValueError('missing prior session')
- codes=sorted(old);refs={};rows={};later=[]
+ codes=sorted(old);refs={};rows={};later=[];closes={}
  with ThreadPoolExecutor(4) as ex:
   for stamp,items in ex.map(batch,[codes[i:i+75] for i in range(0,len(codes),75)]):
    for x in items:
@@ -53,20 +53,25 @@ def main():
     refs[c]=[x['countOfListedStock'],x['sv']]
     if stamp<'1540':
      rows[c]=[x[k] for k in ('ov','hv','lv','nv','aq','aa')]+refs[c]
-    else:later.append(c)
+    else:
+     closes[c]=x.get('pcv')
+     later.append(c)
  def load(c):
-  time.sleep(.35)
+  time.sleep(.2)
   try:
-   a=get('https://api.stock.naver.com/chart/domestic/item/'+c+'?periodType=week')['priceInfos']
+   j=get('https://api.stock.naver.com/chart/domestic/item/'+c+'?periodType=week')
+   if j.get('stockExchangeType')!='KRX' or j.get('code')!=c or str(j.get('localDateTimeNow',''))[:12]<day+'1530':return c,None
+   a=j['priceInfos']
    bar=chart(a.get(day,[]),day)
-   if bar:return c,bar+[None]+refs[c]
+   if bar and (not closes[c] or closes[c]==bar[3]):return c,bar+[None]+refs[c]
    candles=[r for r in a.get(day,[]) if '090000'<=r['localDateTime'][8:]<'153000']
-   if candles:
+   if not bar and candles and (not closes[c] or closes[c]==candles[-1]['currentPrice']):
     r=candles[-1]
     return c,[int(candles[0]['openPrice']),int(max(t['highPrice'] for t in candles)),int(min(t['lowPrice'] for t in candles)),int(r['currentPrice']),int(r['accumulatedTradingVolume']),None]+refs[c]
   except (requests.RequestException,KeyError,ValueError):pass
   return c,None
  if later:
+  print("rebuilding regular OHLCV from KRX bars",len(later),flush=True)
   with ThreadPoolExecutor(6) as pool:
    for c,r in pool.map(load,later):
     if r:rows[c]=r
