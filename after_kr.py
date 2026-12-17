@@ -63,10 +63,10 @@ def main():
    active.setdefault(date,set()).add(c);refs[date,c]=row[3]
  codes=sorted(set.union(*(active.get(d,set(names)) for d in wanted)) & set(names))
  def task(c):
-  time.sleep(.20)
+  time.sleep(.30)
   try:
    j=get('https://api.stock.naver.com/chart/domestic/item/'+c+'?periodType=week')
-   if j.get('stockExchangeType')!='KRX' or j.get('code')!=c:return c,{}
+   if not isinstance(j,dict) or not isinstance(j.get('priceInfos'),dict) or j.get('stockExchangeType')!='KRX' or j.get('code')!=c:return c,{}
    out={}
    for date,cut in wanted.items():
     if date in active and c not in active[date]:continue
@@ -75,7 +75,7 @@ def main():
     result=extract(j['priceInfos'].get(k,[]),date,cut,refs.get((date,c)))
     if result:out[date]=result
    return c,out
-  except (KeyError,TypeError,ValueError,requests.RequestException):return c,{}
+  except (AttributeError,IndexError,KeyError,TypeError,ValueError,requests.RequestException):return c,{}
  collected={d:[] for d in wanted}
  with ThreadPoolExecutor(6) as pool:
   for c,result in pool.map(task,codes):
@@ -84,7 +84,7 @@ def main():
   total=len(active.get(date,names)); prev=old.get(date,{})
   print(date,wanted[date],len(rows),total,flush=True)
   trades=sum(1 for r in rows if r[4] or r[7])
-  print('verified trades',trades,flush=True)
+  print('verified trades',trades,'missing',sorted(active.get(date,set(names))-{r[0] for r in rows})[:20],flush=True)
   if not trades or len(rows)<total*.95 or len(rows)<2000:
    if date==dates[0]:print('::warning::partial session; keep last verified cut',flush=True)
    continue
