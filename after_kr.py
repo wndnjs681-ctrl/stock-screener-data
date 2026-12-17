@@ -29,7 +29,7 @@ def extract(bars,date,cut,reference=None):
   if price<=0 or vol<0:continue
   if t<='1530':base=price
   if t<'1600':last=vol;continue
-  if last is None or vol<last: return
+  if last is None or vol<last+(v20 or v18 or 0):return
   if vol==last:continue
   if t<'1800':p18,v18,t18=price,vol-last,t
   if cut=='2000':p20,v20,t20=price,vol-last,t
@@ -46,6 +46,7 @@ def main():
   prev=old.get(date,{})
   if prev.get('cut','')<cutoff or (prev.get('covered',0)<prev.get('total',0)*.97 and not prev.get('retried')):wanted[date]=cutoff
  if not wanted:return
+ print('KRX pending cutoffs',wanted,flush=True)
  names={};refs={};active={}
  with gzip.open(ROOT/'recent_kr.csv.gz','rt') as src:
   for row in csv.DictReader(src):
@@ -62,7 +63,7 @@ def main():
    active.setdefault(date,set()).add(c);refs[date,c]=row[3]
  codes=sorted(set.union(*(active.get(d,set(names)) for d in wanted)) & set(names))
  def task(c):
-  time.sleep(.28)
+  time.sleep(.20)
   try:
    j=get('https://api.stock.naver.com/chart/domestic/item/'+c+'?periodType=week')
    if j.get('stockExchangeType')!='KRX' or j.get('code')!=c:return c,{}
@@ -82,10 +83,13 @@ def main():
  for date,rows in collected.items():
   total=len(active.get(date,names)); prev=old.get(date,{})
   print(date,wanted[date],len(rows),total,flush=True)
-  if len(rows)<total*.85 or len(rows)<2000:
-   if date==dates[0]:raise ValueError('partial session')
+  trades=sum(1 for r in rows if r[4] or r[7])
+  print('verified trades',trades,flush=True)
+  if not trades or len(rows)<total*.95 or len(rows)<2000:
+   if date==dates[0]:print('::warning::partial session; keep last verified cut',flush=True)
    continue
   if prev.get('cut')==wanted[date] and len(rows)<prev.get('covered',0):continue
   old[date]=dict(cut=wanted[date],covered=len(rows),total=total,retried=prev.get('cut')==wanted[date],rows=[r for r in rows if r[4] or r[7]])
+ if not old or dates[0] in wanted and old.get(dates[0],{}).get("cut","")<wanted[dates[0]]:raise ValueError("partial latest session")
  DEST.write_text(json.dumps(dict(updated=datetime.now(KST).isoformat(),sessions={d:old[d] for d in sorted(old,reverse=True)[:3]}),ensure_ascii=False,separators=(',',':')))
 if __name__=='__main__':main()
