@@ -3,10 +3,12 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['close_kr.py']
+    paths: ['close_kr.py', '.github/workflows/closing.yml']
   schedule:
     # Pre-start to absorb queue delay, then retry. Time is UTC.
-    - cron: '16,31,44 6 * * 1-5'
+    - cron: '20,31,45,55 6 * * 1-5'
+    - cron: '10,35 7 * * 1-5'
+    - cron: '15 9,12,21 * * 1-5'
 permissions:
   contents: write
 concurrency:
@@ -22,9 +24,17 @@ jobs:
           sparse-checkout: |
             /output/
             /close_kr.py
+            /test_close_kr.py
           sparse-checkout-cone-mode: false
       - run: python3 -m pip install requests
-      - run: python3 -u close_kr.py
+      - run: python3 -m unittest test_close_kr.py
+      - name: Capture verified regular close with retry
+        run: |
+          for attempt in 1 2 3; do
+            if python3 -u close_kr.py --wait-close; then exit 0; fi
+            sleep $((attempt * 30))
+          done
+          exit 1
       - name: Publish verified close
         run: |
           if [ ! -f output/close_kr.json ]; then exit 0; fi

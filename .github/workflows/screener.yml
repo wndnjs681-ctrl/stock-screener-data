@@ -17,7 +17,8 @@ on:
     paths: ['screener_full.py']
   schedule:
     # KR close, delayed publication and pre-report retries (KST)
-    - cron: '41 6 * * 1-5'
+    - cron: '40,55 6 * * 1-5'
+    - cron: '15,40 7 * * 1-5'
     - cron: '23 8 * * 1-5'
     - cron: '13 12 * * 1-5'
     - cron: '13 21 * * 0-4'
@@ -64,7 +65,12 @@ jobs:
       - name: Build market data
         env:
           KRX_API_KEY: ${{ secrets.KRX_API_KEY }}
-        run: python screener_full.py --region "${{ steps.sel.outputs.region }}"
+        run: |
+          for attempt in 1 2 3; do
+            if python screener_full.py --region "${{ steps.sel.outputs.region }}"; then exit 0; fi
+            sleep $((attempt * 30))
+          done
+          exit 1
 
       - name: Validate outputs
         if: success()

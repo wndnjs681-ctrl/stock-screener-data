@@ -192,13 +192,18 @@ def closing_batch(codes,day):
 
 def backup(day,today,rates):
  snapshot=load_json(OUT/'close_kr.json')
+ if snapshot.get('date','')<str(day.date()) and rates and day==max(rates):
+  from close_kr import collect
+  snapshot=collect(str(day.date()))
  if snapshot.get('date')==str(day.date()):
   hist=pd.read_csv(OUT/'recent_kr.csv.gz',dtype={'Code':str})
   old=hist.loc[hist.Date==snapshot['previous']].set_index('Code')
   records=[]
   for code,(o,h,l,c,v,amount,shares,ref) in snapshot['rows'].items():
-   if code in old.index:records.append([day,code,old.at[code,'Name'],old.at[code,'Market'],o,h,l,c,v,amount,c*shares])
-  return checked(pd.DataFrame(records,columns=['Date','Code','Name','Market','Open','High','Low','Close','Volume','Amount','MarketCap']),day),'NAVER_KRX_CLOSE'
+   meta=snapshot.get('listing',{}).get(code)
+   if not meta and code in old.index:meta=[old.at[code,'Name'],old.at[code,'Market']]
+   if meta:records.append([day,code,*meta,o,h,l,c,v,amount if amount is not None else c*v,c*shares])
+  return checked(pd.DataFrame(records,columns=['Date','Code','Name','Market','Open','High','Low','Close','Volume','Amount','MarketCap']),day),snapshot.get('source','NAVER_KRX_CLOSE')
  z=retry(lambda:archive(day),'KRX listing')
  # The dated listing can be intraday. Replace every price field for today's market.
  if day==today:
@@ -272,7 +277,7 @@ def update_krx_cache(bootstrap_days=430, checkpoint_every=10):
  checked(cache.loc[cache.Date==latest],latest)
  if pending: cache=_save_krx_cache(cache)
  KR_META.clear()
- KR_META.update(kosdaq_pct=rates.get(latest,previous.get('kosdaq_pct') if previous.get('date')==str(latest.date()) else None),source=provisional.get(latest,'KRX'),
+ KR_META.update(kosdaq_pct=rates.get(latest,previous.get('kosdaq_pct') if previous.get('date')==str(latest.date()) else None),source=provisional.get(latest,'KRX'),amount_estimated=provisional.get(latest)=='NAVER_KRX_1530_BARS',
                 provisional={str(k.date()):v for k,v in provisional.items()})
  return cache
 
