@@ -240,6 +240,9 @@ def update_krx_cache(bootstrap_days=430, checkpoint_every=10):
  provisional={pd.Timestamp(d):v for d,v in previous.get('provisional',{}).items()}
  start=max(existing)+pd.Timedelta(days=1) if existing else end-pd.Timedelta(days=bootstrap_days)
  days=set(pd.date_range(start,end,freq='B'))|set(provisional)
+ # KRX daily totals can include post-close trades. Rebuild the latest session
+ # with the explicitly verified 15:30 snapshot even if a daily file already exists.
+ if rates and (max(rates) not in existing or not str(provisional.get(max(rates),'')).startswith('NAVER_KRX_')):days.add(max(rates))
  if rates:
   days={d for d in days if d<min(rates) or d in rates}|(set(rates)-existing)
   if max(rates)<end and end.weekday()<5:
@@ -247,6 +250,13 @@ def update_krx_cache(bootstrap_days=430, checkpoint_every=10):
    days.add(end)
  pending=[]; replaced=set()
  for day in sorted(days):
+  if day in existing and str(provisional.get(day,'')).startswith('NAVER_KRX_'):
+   print('Keeping verified regular-session bars',day.date(),flush=True);continue
+  if rates and day==max(rates):
+   z,src=backup(day,today,rates)
+   if not src.startswith('NAVER_KRX_'):raise RuntimeError('latest regular session is not verified')
+   provisional[day]=src;pending.append(z);replaced.add(day)
+   print(day.date(),src,len(z),flush=True);continue
   def official():
    z=normalize_krx(krx_get_day(day))
    if z.empty and rates and day not in rates and day not in existing: return z
