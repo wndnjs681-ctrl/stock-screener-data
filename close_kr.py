@@ -50,9 +50,10 @@ def collect(date=None):
  if date not in rates or date>session(ts,dates):raise ValueError('not a completed trading session')
  prev=next(d for d in dates if d<date)
  old=read(TARGET)
- if old.get('date','')>=date:return old
+ if old.get('date','')>date:return old
+ if old.get('date')==date and old.get('rows') and all(r[7]>0 for r in old['rows'].values()):return old
  day=date.replace('-','')
- roster={}
+ roster={};references={}
  listing_date=date
  try:
   b=fetch(ARCHIVE+date+'.csv')
@@ -60,6 +61,7 @@ def collect(date=None):
    m=r['Market'].replace('KOSDAQ GLOBAL','KOSDAQ')
    if m not in ('KOSPI','KOSDAQ'):continue
    roster[r['Code']]=[r['Name'],m,int(r['Stocks']),int(float(r['Close'])) if r['Close'].replace('.','',1).isdigit() else 0,int(float(r['Volume'])) if r['Volume'].replace('.','',1).isdigit() else 0]
+   if roster[r['Code']][3] and r.get('Changes','').lstrip('-').replace('.','',1).isdigit():references[r['Code']]=roster[r['Code']][3]-int(float(r['Changes']))
  except (OSError,ValueError,KeyError):
   roster={};listing_date=prev
  if len(roster)<2500:
@@ -92,25 +94,27 @@ def collect(date=None):
    for x in (x for g in groups for x in g):
     if x.get('pcv') and x.get('aq') and x.get('countOfListedStock') and x['cd'] in roster:
      roster[x['cd']][2:]=[x['countOfListedStock'],x['pcv'],x['aq']]
+     references[x['cd']]=x.get('sv',0)
    listing_date=date
   if listing_date!=date:raise RuntimeError('dated listing unavailable; retry after publication')
   for c,(name,m,shares,price,vol) in roster.items():
    if vol>0 and shares>0 and price>0:
     if c in after_refs and after_refs[c]!=price:continue
-    refs[c]=[shares,price]
+    ref=references.get(c,0)
+    if ref>0:refs[c]=[shares,price,ref]
   def load(c):
    time.sleep(.10)
    try:
     j=get(API+c+'?periodType=week')
     if j.get('stockExchangeType')!='KRX' or j.get('code')!=c or str(j.get('localDateTimeNow',''))[:12]<day+'1530':return c,None
     bar=chart(j.get('priceInfos',{}).get(day,[]),day,refs[c][1])
-    if bar:return c,bar+[refs[c][0],0]
+    if bar:return c,bar+[refs[c][0],refs[c][2]]
    except (OSError,ValueError,TypeError,KeyError,AttributeError):pass
    return c,None
   with ThreadPoolExecutor(12) as pool:
    for c,r in pool.map(load,refs):
     if r:rows[c]=r
- rows={c:x for c,x in rows.items() if c in roster and 0<x[2]<=min(x[0],x[3])<=max(x[0],x[3])<=x[1] and x[4]>0 and x[6]>0 and (c not in after_refs or x[3]==after_refs[c])}
+ rows={c:x for c,x in rows.items() if c in roster and 0<x[2]<=min(x[0],x[3])<=max(x[0],x[3])<=x[1] and x[4]>0 and x[6]>0 and x[7]>0 and (c not in after_refs or x[3]==after_refs[c])}
  expected=sum(x[4]>0 for x in roster.values()) if listing_date==date else len(codes)
  missing=sorted(set(refs)-set(rows)) if refs else sorted(set(codes)-set(rows))
  print('regular coverage',date,len(rows),expected,'missing',len(missing),flush=True)
